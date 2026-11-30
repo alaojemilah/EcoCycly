@@ -161,19 +161,21 @@ def save_waste_report(
     return response.data[0]["report_id"]
 
 
-def get_all_reports():
+def get_all_reports(user_id=None, is_admin=False):
     supabase = get_connection()
 
-    response = (
-        supabase.table("waste_reports")
-        .select("*")
-        .order("created_at", desc=True)
-        .execute()
-    )
+    query = supabase.table("waste_reports").select("*")
+
+    if not is_admin:
+        if not user_id:
+            return pd.DataFrame()
+
+        query = query.eq("user_id", user_id)
+
+    response = query.order("created_at", desc=True).execute()
 
     return pd.DataFrame(response.data or [])
-
-
+    
 def get_user_reports(user_id):
     if not user_id:
         return pd.DataFrame()
@@ -219,22 +221,32 @@ def get_user_report_stats(user_id):
         "resolved_reports": statuses.count("resolved")
     }
 
+def get_map_reports(user_id=None, is_admin=False):
 
-def get_map_reports():
     supabase = get_connection()
 
-    response = (
+    query = (
         supabase.table("waste_reports")
         .select(
-            "report_id, area, problem_type, description, "
+            "report_id, user_id, area, problem_type, description, "
             "latitude, longitude, status, created_at"
         )
         .not_.is_("latitude", "null")
         .not_.is_("longitude", "null")
-        .execute()
     )
 
+    # Regular users can only retrieve their own reports
+    if not is_admin:
+
+        if not user_id:
+            return pd.DataFrame()
+
+        query = query.eq("user_id", user_id)
+
+    response = query.execute()
+
     return pd.DataFrame(response.data or [])
+
 
 
 # ==========================================
@@ -279,19 +291,17 @@ def get_resident_location(user_id):
     return response.data[0] if response.data else None
 
 
+
 def save_resident_location(
     user_id,
-    residential_address,
-    area,
-    latitude,
-    longitude,
+    residential_address=None,
+    area=None,
+    latitude=None,
+    longitude=None,
     accuracy=None
 ):
     if not user_id:
         raise ValueError("User ID is required.")
-
-    if not residential_address or not residential_address.strip():
-        raise ValueError("Residential address is required.")
 
     if not area or not area.strip():
         raise ValueError("Community or area is required.")
@@ -305,7 +315,7 @@ def save_resident_location(
 
     location_data = {
         "user_id": user_id,
-        "residential_address": residential_address.strip(),
+        "residential_address": residential_address,
         "area": area.strip(),
         "latitude": float(latitude),
         "longitude": float(longitude),
@@ -327,7 +337,6 @@ def save_resident_location(
         raise Exception("Resident location could not be saved.")
 
     return response.data[0]
-
 
 # ==========================================
 # AI WASTE CLASSIFICATION
@@ -394,17 +403,28 @@ def save_waste_classification(
 # WASTE2EARN SUBMISSIONS
 # ==========================================
 
+
 def save_recycling_submission(
     user_id,
     classification_id,
     quantity,
-    quantity_unit
+    quantity_unit,
+    area,
+    latitude,
+    longitude,
+    accuracy=None
 ):
     if not user_id:
         raise ValueError("User ID is required.")
 
     if not classification_id:
         raise ValueError("Classification ID is required.")
+
+    if not area or not area.strip():
+        raise ValueError("Community or area is required.")
+
+    if latitude is None or longitude is None:
+        raise ValueError("Please capture your current GPS location.")
 
     if isinstance(quantity, bool) or not isinstance(quantity, int):
         raise ValueError("Quantity must be a whole number.")
@@ -415,29 +435,67 @@ def save_recycling_submission(
     allowed_units = ["Pieces", "kg", "Bags"]
 
     if quantity_unit not in allowed_units:
-        raise ValueError(
-            "Unit must be Pieces, kg or Bags."
-        )
+        raise ValueError("Unit must be Pieces, kg or Bags.")
 
     supabase = get_connection()
 
-    location = get_resident_location(user_id)
+    # 1. Retrieve the user's waste classification
+    classification_response = (
+        supabase.table("waste_classifications")
+        .select("category_id")
+        .eq("classification_id", classification_id)
+        .eq("user_id", user_id)
+        .execute()
+    )
 
-    if not location:
-        raise ValueError(
-            "Please save your residential location before submitting."
-        )
+    if not classification_response.data:
+        raise ValueError("Waste classification not found.")
 
+    category_id = classification_response.data[0]["category_id"]
+
+    # 2. Retrieve category reward points
+    category_response = (
+        supabase.table("waste_categories")
+        .select("is_recyclable, recycling_points")
+        .eq("category_id", category_id)
+        .execute()
+    )
+
+    if not category_response.data:
+        raise ValueError("Waste category not found.")
+
+    category = category_response.data[0]
+
+    if not category.get("is_recyclable"):
+        raise ValueError("This waste category is not eligible for rewards.")
+
+    
+    # Award 1 estimated point per eligible recyclable unit
+    estimated_points = quantity
+    
+    # 3. Save newly captured location
+    location = save_resident_location(
+        user_id=user_id,
+        residential_address=None,
+        area=area,
+        latitude=latitude,
+        longitude=longitude,
+        accuracy=accuracy
+    )
+
+    # 4. Save recycling submission
     submission_data = {
         "user_id": user_id,
         "classification_id": classification_id,
         "location_id": location["location_id"],
-        "pickup_address": location["residential_address"],
-        "pickup_area": location["area"],
-        "pickup_latitude": location["latitude"],
-        "pickup_longitude": location["longitude"],
+        "pickup_address": None,
+        "pickup_area": area.strip(),
+        "pickup_latitude": float(latitude),
+        "pickup_longitude": float(longitude),
         "quantity": quantity,
         "quantity_unit": quantity_unit,
+        "estimated_points": estimated_points,
+        "awarded_points": 0,
         "status": "pending",
         "submitted_at": datetime.now(timezone.utc).isoformat()
     }
@@ -454,6 +512,7 @@ def save_recycling_submission(
     return response.data[0]["submission_id"]
 
 
+
 # ==========================================
 # RECYCLING STATISTICS
 # ==========================================
@@ -462,9 +521,11 @@ def get_user_recycling_stats(user_id):
     if not user_id:
         return {
             "total_points": 0,
+            "pending_points": 0,
             "total_quantity": 0,
             "total_submissions": 0,
-            "quantity_by_unit": {}
+            "quantity_by_unit": {},
+            "submission_history": pd.DataFrame()
         }
 
     supabase = get_connection()
@@ -472,33 +533,43 @@ def get_user_recycling_stats(user_id):
     response = (
         supabase.table("recycling_submissions")
         .select(
-            "submission_id, quantity, quantity_unit, awarded_points"
-        )
+    "submission_id, reference_code, quantity, quantity_unit, "
+    "estimated_points, awarded_points, status, submitted_at"
+)
         .eq("user_id", user_id)
+        .order("submitted_at", desc=True)
         .execute()
     )
 
     submissions = response.data or []
 
     quantity_by_unit = {}
-
     total_points = 0
+    pending_points = 0
     total_quantity = 0
 
     for submission in submissions:
         unit = submission.get("quantity_unit") or "Unknown"
         quantity = submission.get("quantity") or 0
+        awarded_points = submission.get("awarded_points") or 0
+        estimated_points = submission.get("estimated_points") or 0
+        status = (submission.get("status") or "").strip().lower()
 
         quantity_by_unit[unit] = (
             quantity_by_unit.get(unit, 0) + quantity
         )
 
         total_quantity += quantity
-        total_points += submission.get("awarded_points") or 0
+        total_points += awarded_points
+
+        if status == "pending":
+            pending_points += estimated_points
 
     return {
         "total_points": total_points,
+        "pending_points": pending_points,
         "total_quantity": total_quantity,
         "total_submissions": len(submissions),
-        "quantity_by_unit": quantity_by_unit
+        "quantity_by_unit": quantity_by_unit,
+        "submission_history": pd.DataFrame(submissions)
     }

@@ -1,15 +1,27 @@
 
 import streamlit as st
 from auth import login_user
+from register import show_register
 
 
 def show_login():
 
-    st.title("Welcome Back")
+    # Switch between login and registration
+    if st.session_state.get("auth_page", "login") == "register":
+
+        show_register()
+
+        if st.button("← Back to Sign In"):
+            st.session_state["auth_page"] = "login"
+            st.rerun()
+
+        return
+
+    st.title("♻️ Welcome to EcoCycly")
     st.subheader("User Login")
 
     st.write(
-        "Sign in to access your Ilorin Smart Waste account."
+        "Sign in to access your EcoCycly account."
     )
 
     with st.form("login_form"):
@@ -59,3 +71,11 @@ def show_login():
                         "Unable to log in. Check your credentials "
                         "or contact the administrator."
                     )
+
+    st.divider()
+
+    st.write("Don't have an account yet?")
+
+    if st.button("Create New Account", use_container_width=True):
+        st.session_state["auth_page"] = "register"
+        st.rerun()

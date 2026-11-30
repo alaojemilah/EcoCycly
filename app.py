@@ -6,6 +6,8 @@ from PIL import Image
 import json
 from pathlib import Path
 import hashlib
+import traceback
+import altair as alt
 
 
 import streamlit as st
@@ -19,13 +21,15 @@ from db import (
     save_waste_classification,
     save_recycling_submission,
     get_resident_location,
-    save_resident_location
+    save_resident_location,
+    get_user_recycling_stats,
+    get_map_reports
 )
 from streamlit_geolocation import streamlit_geolocation
 
 import folium
 from streamlit_folium import st_folium
-from db import get_map_reports
+
 
 # ==================================
 # LOAD AI WASTE CLASSIFICATION MODEL
@@ -98,20 +102,38 @@ if st.sidebar.button("Logout"):
     logout_user()
     st.rerun()
 
+role = str(user.get("role", "user")).strip().lower()
 
-# Navigation
-page = st.sidebar.radio(
-    "Navigation",
-    [
+# ==================================
+# ROLE-BASED NAVIGATION
+# ==================================
+
+
+if role == "admin":
+    pages = [
         "Home",
         "Dashboard",
         "Report Waste",
         "Area Analysis",
         "Waste2Earn",
         "Waste Map"
-    ],
+    ]
+
+else:
+    pages = [
+        "Home",
+        "Dashboard",
+        "Report Waste",
+        "Waste2Earn"
+    ]
+
+
+page = st.sidebar.radio(
+    "Navigation",
+    pages,
     index=0
 )
+
 
 # EcoCycly Home / Landing Page
 if page == "Home":
@@ -157,7 +179,11 @@ elif page == "Dashboard":
 
     st.title("Dashboard")
 
-    reports = get_all_reports()
+    reports = get_all_reports( 
+        user_id=user_id,
+        is_admin=(role == "admin")
+)
+        
 
     total_reports = len(reports)
 
@@ -230,8 +256,7 @@ elif page == "Report Waste":
         st.write("Latitude:", latitude)
         st.write("Longitude:", longitude)
 
-        if accuracy is not None:
-            st.write("Accuracy:", accuracy, "metres")
+        accuracy = location.get("accuracy")
 
     else:
         st.info(
@@ -305,6 +330,8 @@ elif page == "Report Waste":
                 except Exception as e:
                     st.error(f"Report submission failed: {e}")
 
+
+
 # ==================================
 # AREA ANALYSIS
 # ==================================
@@ -313,7 +340,15 @@ elif page == "Area Analysis":
 
     st.header("Area Analysis")
 
-    reports = get_all_reports()
+    st.write(
+        "Explore waste reports across communities and identify "
+        "where reported waste problems are most concentrated."
+    )
+
+    reports = get_all_reports(
+        user_id=user_id,
+        is_admin=(role == "admin")
+    )
 
     if reports.empty:
 
@@ -323,7 +358,16 @@ elif page == "Area Analysis":
 
         # Prepare report data
         reports = reports.copy()
+        reports["area"] = reports["area"].fillna("").str.strip()
+        reports = reports[reports["area"] != ""]
 
+        if reports.empty:
+            st.info(
+                "No reports with valid community names are available for analysis."
+            )
+            st.stop()
+
+        # Standardise report statuses
         reports["status"] = (
             reports["status"]
             .fillna("Unknown")
@@ -349,18 +393,13 @@ elif page == "Area Analysis":
             .rename(columns={"area": "Community"})
         )
 
-        # Rank communities by report volume
+        # Rank communities from highest to lowest
         area_analysis = area_analysis.sort_values(
             by="Waste_Reports",
             ascending=False
-        )
+        ).reset_index(drop=True)
 
-        st.write(
-            "This analysis uses actual waste reports submitted "
-            "through EcoCycly. Communities are ranked by the "
-            "number of reported waste problems."
-        )
-
+        # Summary metrics
         col1, col2, col3 = st.columns(3)
 
         col1.metric(
@@ -378,21 +417,101 @@ elif page == "Area Analysis":
             (reports["status"] == "Pending").sum()
         )
 
-        st.subheader("Community Report Analysis")
-
-        st.dataframe(
-            area_analysis,
-            use_container_width=True,
-            hide_index=True
-        )
+        # ----------------------------------
+        # BAR CHART
+        # ----------------------------------
 
         st.subheader("Waste Reports by Community")
 
-        chart_data = area_analysis.set_index("Community")[
-            "Waste_Reports"
-        ]
+        st.caption(
+            "Communities are ranked by the number of submitted "
+            "waste reports. The darkest bar represents the highest count."
+        )
 
-        st.bar_chart(chart_data)
+        highest_count = area_analysis["Waste_Reports"].max()
+
+        area_analysis["Bar_Color"] = area_analysis[
+            "Waste_Reports"
+        ].apply(
+            lambda x: "Highest" if x == highest_count else "Other"
+        )
+
+        chart = (
+            alt.Chart(area_analysis)
+            .mark_bar(cornerRadiusEnd=5)
+            .encode(
+                x=alt.X(
+                    "Community:N",
+                    sort="-y",
+                    title="Community",
+                    axis=alt.Axis(labelAngle=-35)
+                ),
+                y=alt.Y(
+                    "Waste_Reports:Q",
+                    title="Number of Reports",
+                    axis=alt.Axis(
+                        tickMinStep=1,
+                        grid=True,
+                        gridColor="#E5E7EB",
+                        gridDash=[3, 3],
+                        gridOpacity=0.8
+                    )
+                ),
+                color=alt.Color(
+                    "Bar_Color:N",
+                    scale=alt.Scale(
+                        domain=["Highest", "Other"],
+                        range=["#142B6F", "#4169E1"]
+                    ),
+                    legend=None
+                ),
+                tooltip=[
+                    alt.Tooltip("Community:N", title="Community"),
+                    alt.Tooltip(
+                        "Waste_Reports:Q",
+                        title="Total Reports"
+                    ),
+                    alt.Tooltip(
+                        "Pending_Reports:Q",
+                        title="Pending Reports"
+                    ),
+                    alt.Tooltip(
+                        "Resolved_Reports:Q",
+                        title="Resolved Reports"
+                    )
+                ]
+            )
+            .properties(height=400)
+        )
+
+        st.altair_chart(
+            chart,
+            use_container_width=True
+        )
+
+        # ----------------------------------
+        # COMMUNITY ANALYSIS TABLE
+        # ----------------------------------
+
+        st.subheader("Detailed Community Analysis")
+
+        table_data = area_analysis.drop(
+            columns=["Bar_Color"]
+        )
+
+        table_data = table_data.rename(
+            columns={
+                "Waste_Reports": "Total Reports",
+                "Pending_Reports": "Pending Reports",
+                "Resolved_Reports": "Resolved Reports"
+            }
+        )
+
+        st.dataframe(
+            table_data,
+            use_container_width=True,
+            hide_index=True
+        )
 
         st.caption(
             "A higher report count indicates more reported waste "
@@ -400,8 +519,6 @@ elif page == "Area Analysis":
             "Collection-point and population data would be needed "
             "for a more comprehensive community priority assessment."
         )
-
-
 
 # ==================================
 # WASTE2EARN
@@ -416,212 +533,198 @@ elif page == "Waste2Earn":
         "using AI and submit the quantity."
     )
 
-
     # ----------------------------------
-    # 1. CHECK AND UPDATE RESIDENT LOCATION
+    # REWARD POINTS DASHBOARD
     # ----------------------------------
 
-    resident_location = get_resident_location(user_id)
+    st.subheader("🏆 Your Rewards")
 
-    updating_location = st.session_state.get(
-        "update_resident_location", False
+    stats = get_user_recycling_stats(user_id)
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Total Points Earned",
+        stats["total_points"]
     )
 
-    if not resident_location or updating_location:
+    col2.metric(
+        "Pending Reward Points",
+        stats["pending_points"]
+    )
 
-        if resident_location:
-            st.subheader("📍 Update Your Collection Location")
+    col3.metric(
+        "Total Submissions",
+        stats["total_submissions"]
+    )
 
-            st.info(
-                "Capture your new GPS location and enter your "
-                "updated residential address and community."
-            )
-        else:
-            st.subheader("📍 Save Your Residential Location")
+    st.caption(
+        "Pending points are estimated rewards awaiting admin verification. "
+        "Total points include only rewards already awarded."
+    )
 
-            st.info(
-                "We need your residential location to arrange "
-                "recycling collection. You only need to save it once."
-            )
+    st.divider()
 
-        location = streamlit_geolocation()
+    
+    # ----------------------------------
+    # RECYCLING SUBMISSION HISTORY
+    # ----------------------------------
 
-        latitude = None
-        longitude = None
-        accuracy = None
+    st.subheader("📋 Recycling Submission History")
 
-        if location and location.get("latitude") is not None:
+    history = stats["submission_history"].copy()
 
-            latitude = location["latitude"]
-            longitude = location["longitude"]
-            accuracy = location.get("accuracy")
+    if history.empty:
+        st.info("You have not made any recycling submissions yet.")
 
-            st.success("GPS location captured!")
+    else:
+        history["Submission Reference"] = history["reference_code"].apply(
+            lambda x: f"SUB-{int(x):04d}" if pd.notna(x) else "N/A"
+        )
 
-            st.write("Latitude:", latitude)
-            st.write("Longitude:", longitude)
+        history_display = history[
+            [
+                "Submission Reference",
+                "quantity",
+                "quantity_unit",
+                "estimated_points",
+                "awarded_points",
+                "status",
+                "submitted_at"
+            ]
+        ].copy()
 
-            if accuracy is not None:
-                st.write("Accuracy:", accuracy, "metres")
+        history_display = history_display.rename(
+            columns={
+                "quantity": "Quantity",
+                "quantity_unit": "Unit",
+                "estimated_points": "Estimated Points",
+                "awarded_points": "Awarded Points",
+                "status": "Status",
+                "submitted_at": "Date Submitted"
+            }
+        )
 
-        with st.form("resident_location_form"):
+        st.dataframe(
+            history_display,
+            use_container_width=True,
+            hide_index=True
+        )
 
-            residential_address = st.text_input(
-                "Residential Address",
-                value=(
-                    resident_location["residential_address"]
-                    if resident_location else ""
-                ),
-                placeholder="Enter your house address"
-            )
+    st.divider()
 
-            area = st.text_input(
-                "Community or Area",
-                value=(
-                    resident_location["area"]
-                    if resident_location else ""
-                ),
-                placeholder="Enter your community"
-            )
+    # ----------------------------------
+    # 1. CAPTURE CURRENT GPS LOCATION
+    # ----------------------------------
 
-            save_location = st.form_submit_button(
-                "Save New Location" if resident_location
-                else "Save My Location"
-            )
+    st.subheader("📍 Your Current Location")
 
-            if save_location:
+    location = streamlit_geolocation()
 
-                if not residential_address.strip():
-                    st.error("Please enter your residential address.")
+    latitude = None
+    longitude = None
+    accuracy = None
 
-                elif not area.strip():
-                    st.error("Please enter your community.")
+    if location and location.get("latitude") is not None:
 
-                elif latitude is None or longitude is None:
-                    st.error(
-                        "Please capture your GPS location before saving."
-                    )
+        latitude = location["latitude"]
+        longitude = location["longitude"]
+        accuracy = location.get("accuracy")
 
-                else:
-                    try:
-                        save_resident_location(
-                            user_id=user_id,
-                            residential_address=residential_address.strip(),
-                            area=area.strip(),
-                            latitude=latitude,
-                            longitude=longitude,
-                            accuracy=accuracy
-                        )
+        st.success("Location captured successfully!")
 
-                        st.session_state.pop(
-                            "update_resident_location", None
-                        )
-
-                        st.success(
-                            "Your collection location has been updated!"
-                            if resident_location
-                            else "Your residential location has been saved!"
-                        )
-
-                        st.rerun()
-
-                    except Exception as error:
-                        st.error(
-                            f"Location could not be saved: {error}"
-                        )
-
-        st.stop()
+        st.write("Latitude:", latitude)
+        st.write("Longitude:", longitude)
 
     else:
 
-        st.subheader("📍 Your Saved Collection Location")
-
-        st.success("Your residential location is saved.")
-
-        st.write(
-            "Address:",
-            resident_location["residential_address"]
+        st.info(
+            "Click the location button and allow your browser "
+            "to access your current location."
         )
 
-        st.write(
-            "Community:",
-            resident_location["area"]
-        )
+    # ----------------------------------
+    # 2. ENTER COMMUNITY OR AREA
+    # ----------------------------------
 
-        if st.button("📍 Update Collection Location"):
+    area = st.text_input(
+        "Community or Area",
+        placeholder="Enter your community or area name",
+        key="waste2earn_area"
+    )
 
-            st.session_state["update_resident_location"] = True
-            st.rerun()
+    st.divider()
 
-        st.divider()
+    # ----------------------------------
+    # 3. CAPTURE RECYCLABLE WASTE IMAGE
+    # ----------------------------------
 
-        # ----------------------------------
-        # 2. CAPTURE WASTE IMAGE
-        # ----------------------------------
+    st.subheader("Capture Recyclable Waste")
 
-        st.subheader("Capture Recyclable Waste")
+    captured_image = st.camera_input(
+        "Take a picture of your waste",
+        key="waste2earn_camera"
+    )
 
-        captured_image = st.camera_input(
-            "Take a picture of your waste",
-            key="waste2earn_camera"
-        )
+    if captured_image is not None:
 
-        if captured_image is not None:
+        image_bytes = captured_image.getvalue()
 
-            image_bytes = captured_image.getvalue()
+        image_signature = hashlib.sha256(
+            image_bytes
+        ).hexdigest()
 
-            image_signature = hashlib.sha256(
-                image_bytes
-            ).hexdigest()
+        # Reset old classification when a new image is captured
+        if st.session_state.get(
+            "waste2earn_image_signature"
+        ) != image_signature:
 
-            # Reset old classification if a new image is captured
-            if st.session_state.get("waste2earn_image_signature") != image_signature:
+            st.session_state["waste2earn_image_signature"] = image_signature
 
-                st.session_state["waste2earn_image_signature"] = image_signature
+            st.session_state.pop("predicted_class", None)
+            st.session_state.pop("confidence_score", None)
 
-                st.session_state.pop("predicted_class", None)
-                st.session_state.pop("confidence_score", None)
-
-            image = Image.open(captured_image).convert("RGB")
-
-            # ----------------------------------
-            # 3. AI CLASSIFICATION
-            # ----------------------------------
-
-            if st.button("Classify Waste"):
-
-                try:
-                    input_tensor = transform(image).unsqueeze(0)
-
-                    with torch.no_grad():
-
-                        outputs = model(input_tensor)
-
-                        probabilities = torch.softmax(outputs, dim=1)
-
-                        confidence, predicted_index = probabilities.max(dim=1)
-
-                    predicted_class = class_names[predicted_index.item()]
-
-                    # Store confidence as a decimal between 0 and 1
-                    confidence_score = confidence.item()
-
-                    st.session_state["predicted_class"] = predicted_class
-                    st.session_state["confidence_score"] = confidence_score
-
-                except Exception as error:
-                    st.error(f"Classification failed: {error}")
+        image = Image.open(captured_image).convert("RGB")
 
         # ----------------------------------
-        # 4. DISPLAY CLASSIFICATION
+        # 4. AI WASTE CLASSIFICATION
         # ----------------------------------
 
-        if (
-            captured_image is not None
-            and st.session_state.get("predicted_class")
-        ):
+        if st.button("Classify Waste"):
+
+            try:
+
+                input_tensor = transform(image).unsqueeze(0)
+
+                with torch.no_grad():
+
+                    outputs = model(input_tensor)
+
+                    probabilities = torch.softmax(outputs, dim=1)
+
+                    confidence, predicted_index = probabilities.max(dim=1)
+
+                predicted_class = class_names[
+                    predicted_index.item()
+                ]
+
+                confidence_score = confidence.item()
+
+                st.session_state["predicted_class"] = predicted_class
+                st.session_state["confidence_score"] = confidence_score
+
+            except Exception as error:
+
+                st.error(f"Classification failed: {error}")
+
+        # ----------------------------------
+        # 5. DISPLAY CLASSIFICATION
+        # ----------------------------------
+
+        if st.session_state.get("predicted_class"):
 
             predicted_class = st.session_state["predicted_class"]
+
             confidence_score = st.session_state["confidence_score"]
 
             st.success(f"Identified Waste: {predicted_class}")
@@ -634,34 +737,51 @@ elif page == "Waste2Earn":
             st.divider()
 
             # ----------------------------------
-            # 5. ENTER QUANTITY
+            # 6. ENTER QUANTITY AND SUBMIT
             # ----------------------------------
 
             st.subheader("Enter Waste Quantity")
 
             quantity_unit = st.selectbox(
                 "Select Unit",
-                ["Pieces", "kg", "Bags"]
+                ["Pieces", "kg", "Bags"],
+                key="waste2earn_quantity_unit"
             )
 
             quantity_text = st.text_input(
                 "Enter quantity",
-                placeholder="e.g. 5"
+                placeholder="e.g. 5",
+                key="waste2earn_quantity"
             )
 
             if st.button("Submit to Waste2Earn"):
 
-                if not quantity_text.strip():
+                if latitude is None or longitude is None:
+
+                    st.error("Please capture your current GPS location.")
+
+                elif not area.strip():
+
+                    st.error("Please enter your community or area.")
+
+                elif not quantity_text.strip():
+
                     st.warning("Please enter the quantity.")
 
                 elif not quantity_text.strip().isdigit():
+
                     st.warning("Please enter a whole number.")
 
                 elif int(quantity_text) <= 0:
+
                     st.warning("Quantity must be greater than zero.")
 
                 else:
+
+                    stage = "Uploading waste image"
+
                     try:
+
                         quantity = int(quantity_text)
 
                         image_path = upload_waste_image(
@@ -669,6 +789,8 @@ elif page == "Waste2Earn":
                             user_id=user_id,
                             content_type=captured_image.type
                         )
+
+                        stage = "Saving waste classification"
 
                         classification_id = save_waste_classification(
                             user_id=user_id,
@@ -678,23 +800,37 @@ elif page == "Waste2Earn":
                             model_version="MobileNetV3-Small"
                         )
 
+                        stage = "Saving recycling submission"
+
                         submission_id = save_recycling_submission(
                             user_id=user_id,
                             classification_id=classification_id,
                             quantity=quantity,
-                            quantity_unit=quantity_unit
+                            quantity_unit=quantity_unit,
+                            area=area.strip(),
+                            latitude=latitude,
+                            longitude=longitude,
+                            accuracy=accuracy
                         )
 
                         st.success(
                             "Your recycling submission was successful!"
                         )
 
-                        st.write("Submission ID:", submission_id)
+                        st.write("Your submission has been recorded. You can track it using your reference in Submission History.")
                         st.write("Waste Category:", predicted_class)
+                        st.write("Community:", area)
                         st.write("Quantity:", quantity, quantity_unit)
 
-                    except Exception as error:
-                        st.error(f"Submission failed: {error}")
+                        st.rerun()
+
+                    except Exception:
+
+                        st.error(
+                            f"Submission failed during: {stage}"
+                        )
+
+                        st.code(traceback.format_exc())
 
 # Waste Map
 elif page == "Waste Map":
@@ -705,7 +841,10 @@ elif page == "Waste Map":
         "View reported waste locations across communities."
     )
 
-    reports = get_map_reports()
+    reports = get_map_reports(
+        user_id=user_id,
+        is_admin=(role == "admin")
+    )
 
     if reports.empty:
 
