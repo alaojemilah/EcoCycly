@@ -432,13 +432,25 @@ def save_recycling_submission(
     if quantity <= 0:
         raise ValueError("Quantity must be greater than zero.")
 
-    allowed_units = ["Pieces", "kg", "Bags"]
+    allowed_units = ["Pieces", "kg"]
 
     if quantity_unit not in allowed_units:
-        raise ValueError("Unit must be Pieces, kg or Bags.")
+        raise ValueError("Unit must be Pieces or kg.")
 
     supabase = get_connection()
 
+    # Check whether this classification has already been submitted
+    existing_response = (
+        supabase.table("recycling_submissions")
+        .select("reference_code")
+        .eq("classification_id", classification_id)
+        .eq("user_id", user_id)
+        .execute()
+    )
+
+    if existing_response.data:
+        return existing_response.data[0]["reference_code"]
+    
     # 1. Retrieve the user's waste classification
     classification_response = (
         supabase.table("waste_classifications")
@@ -470,8 +482,12 @@ def save_recycling_submission(
         raise ValueError("This waste category is not eligible for rewards.")
 
     
-    # Award 1 estimated point per eligible recyclable unit
-    estimated_points = quantity
+    # Calculate estimated reward points
+    if quantity_unit == "Pieces":
+        estimated_points = quantity
+
+    elif quantity_unit == "kg":
+        estimated_points = quantity * 50
     
     # 3. Save newly captured location
     location = save_resident_location(
@@ -509,7 +525,7 @@ def save_recycling_submission(
     if not response.data:
         raise Exception("Recycling submission could not be saved.")
 
-    return response.data[0]["submission_id"]
+    return response.data[0]["reference_code"]
 
 
 
@@ -522,6 +538,7 @@ def get_user_recycling_stats(user_id):
         return {
             "total_points": 0,
             "pending_points": 0,
+            "cash_eligible": 0,
             "total_quantity": 0,
             "total_submissions": 0,
             "quantity_by_unit": {},
@@ -533,9 +550,9 @@ def get_user_recycling_stats(user_id):
     response = (
         supabase.table("recycling_submissions")
         .select(
-    "submission_id, reference_code, quantity, quantity_unit, "
-    "estimated_points, awarded_points, status, submitted_at"
-)
+            "submission_id, reference_code, quantity, quantity_unit, "
+            "estimated_points, awarded_points, status, submitted_at"
+        )
         .eq("user_id", user_id)
         .order("submitted_at", desc=True)
         .execute()
@@ -560,16 +577,188 @@ def get_user_recycling_stats(user_id):
         )
 
         total_quantity += quantity
-        total_points += awarded_points
+
+        if status == "approved":
+            total_points += awarded_points
 
         if status == "pending":
             pending_points += estimated_points
 
+    cash_eligible = (total_points // 150) * 150
+
     return {
         "total_points": total_points,
         "pending_points": pending_points,
+        "cash_eligible": cash_eligible,
         "total_quantity": total_quantity,
         "total_submissions": len(submissions),
         "quantity_by_unit": quantity_by_unit,
         "submission_history": pd.DataFrame(submissions)
     }
+
+# ==========================================
+# ADMIN: APPROVE RECYCLING SUBMISSION
+# ==========================================
+
+def approve_recycling_submission(
+    submission_id,
+    verified_quantity,
+    reviewed_by
+):
+    if not submission_id:
+        raise ValueError("Submission ID is required.")
+
+    if not reviewed_by:
+        raise ValueError("Admin user ID is required.")
+
+    if isinstance(verified_quantity, bool) or not isinstance(verified_quantity, int):
+        raise ValueError("Verified quantity must be a whole number.")
+
+    if verified_quantity <= 0:
+        raise ValueError("Verified quantity must be greater than zero.")
+
+    supabase = get_connection()
+
+    response = (
+        supabase.table("recycling_submissions")
+        .select("submission_id, quantity, quantity_unit, status")
+        .eq("submission_id", submission_id)
+        .execute()
+    )
+
+    if not response.data:
+        raise ValueError("Recycling submission not found.")
+
+    submission = response.data[0]
+
+    if (submission.get("status") or "").strip().lower() != "pending":
+        raise ValueError("This submission has already been reviewed.")
+
+    unit = submission.get("quantity_unit")
+
+    if unit not in ["Pieces", "kg"]:
+        raise ValueError("Invalid submission quantity unit.")
+
+    if verified_quantity > submission["quantity"]:
+        raise ValueError(
+            "Verified quantity cannot exceed the submitted quantity."
+        )
+
+    if unit == "Pieces":
+        awarded_points = verified_quantity
+    else:
+        awarded_points = verified_quantity * 50
+
+    update_response = (
+        supabase.table("recycling_submissions")
+        .update({
+            "verified_quantity": verified_quantity,
+            "awarded_points": awarded_points,
+            "status": "approved",
+            "verified_at": datetime.now(timezone.utc).isoformat(),
+            "reviewed_at": datetime.now(timezone.utc).isoformat(),
+            "reviewed_by": reviewed_by,
+            "rejection_reason": None
+        })
+        .eq("submission_id", submission_id)
+        .eq("status", "pending")
+        .select("submission_id")
+        .execute()
+    )
+
+    if not update_response.data:
+        raise ValueError(
+            "Approval failed. This submission may have already been reviewed."
+        )
+
+    return awarded_points
+
+
+# ==========================================
+# ADMIN: REJECT RECYCLING SUBMISSION
+# ==========================================
+
+def reject_recycling_submission(
+    submission_id,
+    reviewed_by,
+    rejection_reason
+):
+    if not submission_id:
+        raise ValueError("Submission ID is required.")
+
+    if not reviewed_by:
+        raise ValueError("Admin user ID is required.")
+
+    if not rejection_reason or not rejection_reason.strip():
+        raise ValueError("Please provide a rejection reason.")
+
+    supabase = get_connection()
+
+    update_response = (
+        supabase.table("recycling_submissions")
+        .update({
+            "verified_quantity": None,
+            "awarded_points": 0,
+            "status": "rejected",
+            "reviewed_at": datetime.now(timezone.utc).isoformat(),
+            "reviewed_by": reviewed_by,
+            "rejection_reason": rejection_reason.strip()
+        })
+        .eq("submission_id", submission_id)
+        .eq("status", "pending")
+        .select("submission_id")
+        .execute()
+    )
+
+    if not update_response.data:
+        raise ValueError(
+            "Rejection failed. Submission not found or already reviewed."
+        )
+
+    return True
+
+
+# ==========================================
+# ADMIN: GET PENDING RECYCLING SUBMISSIONS
+# ==========================================
+
+def get_pending_recycling_submissions():
+    supabase = get_connection()
+
+    response = (
+        supabase.table("recycling_submissions")
+        .select(
+            "submission_id, reference_code, user_id, "
+            "classification_id, pickup_area, quantity, "
+            "quantity_unit, estimated_points, status, submitted_at, "
+            "waste_classifications("
+            "category_id, image_path, confidence_score, "
+            "waste_categories(category_name)"
+            ")"
+        )
+        .eq("status", "pending")
+        .order("submitted_at", desc=True)
+        .execute()
+    )
+
+    return pd.DataFrame(response.data or [])
+
+
+# ==========================================
+# GET RECYCLING IMAGE URL
+# ==========================================
+
+def get_waste_image_url(image_path):
+    if not image_path:
+        return None
+
+    supabase = get_connection()
+
+    response = (
+        supabase.storage
+        .from_("waste-images")
+        .create_signed_url(image_path, 3600)
+    )
+
+    return response.get("signedURL") or response.get("signedUrl")
+

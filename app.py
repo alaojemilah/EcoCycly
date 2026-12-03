@@ -23,7 +23,11 @@ from db import (
     get_resident_location,
     save_resident_location,
     get_user_recycling_stats,
-    get_map_reports
+    get_map_reports,
+    get_pending_recycling_submissions,
+    approve_recycling_submission,
+    reject_recycling_submission,
+    get_waste_image_url
 )
 from streamlit_geolocation import streamlit_geolocation
 
@@ -528,6 +532,7 @@ elif page == "Waste2Earn":
 
     st.header("♻️ Waste2Earn")
 
+    
     st.write(
         "Capture recyclable waste, identify its category "
         "using AI and submit the quantity."
@@ -541,31 +546,41 @@ elif page == "Waste2Earn":
 
     stats = get_user_recycling_stats(user_id)
 
-    col1, col2, col3 = st.columns(3)
+    col1, col2, col3, col4 = st.columns(4)
 
     col1.metric(
-        "Total Points Earned",
-        stats["total_points"]
+    "Cash Eligible",
+    f"₦{stats['cash_eligible']:,}"
+    
     )
 
     col2.metric(
-        "Pending Reward Points",
+        "Pending Points",
         stats["pending_points"]
     )
 
     col3.metric(
-        "Total Submissions",
-        stats["total_submissions"]
+    "Approved Points",
+    stats["total_points"]
+    
+    )
+
+    col4.metric(
+    "Total Submissions",
+    stats["total_submissions"]
+    
     )
 
     st.caption(
-        "Pending points are estimated rewards awaiting admin verification. "
-        "Total points include only rewards already awarded."
+    "Pending points are estimated rewards awaiting admin verification. "
+    "Total points include only rewards already awarded. "
+    "Every 150 approved points qualifies for ₦150. "
+    "Eligible payments are made offline after verification."
+    
     )
 
     st.divider()
 
-    
     # ----------------------------------
     # RECYCLING SUBMISSION HISTORY
     # ----------------------------------
@@ -744,7 +759,7 @@ elif page == "Waste2Earn":
 
             quantity_unit = st.selectbox(
                 "Select Unit",
-                ["Pieces", "kg", "Bags"],
+                ["Pieces", "kg"],
                 key="waste2earn_quantity_unit"
             )
 
@@ -802,7 +817,7 @@ elif page == "Waste2Earn":
 
                         stage = "Saving recycling submission"
 
-                        submission_id = save_recycling_submission(
+                        reference_code = save_recycling_submission(
                             user_id=user_id,
                             classification_id=classification_id,
                             quantity=quantity,
@@ -813,15 +828,8 @@ elif page == "Waste2Earn":
                             accuracy=accuracy
                         )
 
-                        st.success(
-                            "Your recycling submission was successful!"
-                        )
-
-                        st.write("Your submission has been recorded. You can track it using your reference in Submission History.")
-                        st.write("Waste Category:", predicted_class)
-                        st.write("Community:", area)
-                        st.write("Quantity:", quantity, quantity_unit)
-
+                        # Save the Recycling ID before rerunning the app
+                        st.session_state["recycling_success"] = reference_code
                         st.rerun()
 
                     except Exception:
@@ -831,6 +839,20 @@ elif page == "Waste2Earn":
                         )
 
                         st.code(traceback.format_exc())
+        
+    # ----------------------------------
+    # DISPLAY SUBMISSION CONFIRMATION
+    # ----------------------------------
+
+    if st.session_state.get("recycling_success") is not None:
+
+        st.success(
+            f"Your recycling submission was successful! "
+            f"Your Recycling ID is "
+            f"{st.session_state['recycling_success']}."
+        )
+
+       
 
 # Waste Map
 elif page == "Waste Map":
