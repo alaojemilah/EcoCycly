@@ -769,6 +769,7 @@ elif page == "Waste2Earn":
                 key="waste2earn_quantity"
             )
 
+            
             if st.button("Submit to Waste2Earn"):
 
                 if latitude is None or longitude is None:
@@ -790,6 +791,14 @@ elif page == "Waste2Earn":
                 elif int(quantity_text) <= 0:
 
                     st.warning("Quantity must be greater than zero.")
+
+                elif predicted_class.strip().lower() == "trash":
+
+                    st.error(
+                        "Trash is not recyclable, Please submit an item "
+                        "from one of these categories: Paper, Metal, Glass, "
+                        "Plastic or Cardboard."
+                    )
 
                 else:
 
@@ -828,7 +837,6 @@ elif page == "Waste2Earn":
                             accuracy=accuracy
                         )
 
-                        # Save the Recycling ID before rerunning the app
                         st.session_state["recycling_success"] = reference_code
                         st.rerun()
 
@@ -839,7 +847,7 @@ elif page == "Waste2Earn":
                         )
 
                         st.code(traceback.format_exc())
-        
+
     # ----------------------------------
     # DISPLAY SUBMISSION CONFIRMATION
     # ----------------------------------

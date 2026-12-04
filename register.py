@@ -9,7 +9,7 @@ def show_register():
     st.subheader("User Registration")
 
     st.write(
-        "Join Ilorin Smart Waste and help build cleaner communities."
+        "Join EcoCycly and help build cleaner communities."
     )
 
     with st.form("registration_form"):
