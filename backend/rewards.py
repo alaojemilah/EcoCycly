@@ -13,20 +13,19 @@ MINIMUM_WITHDRAWAL_POINTS = 300
 
 def calculate_points(quantity, unit):
     """
-    Calculate recycling points using 50 points per kilogram.
-    Supports kilograms and grams.
+    Calculate recycling points:
+    1 point per piece and 50 points per kilogram.
     """
     quantity = float(quantity or 0)
     unit = (unit or "").strip().lower()
 
-    if unit in ["kg", "kilogram", "kilograms"]:
-        kilograms = quantity
-    elif unit in ["g", "gram", "grams"]:
-        kilograms = quantity / 1000
-    else:
-        return 0
+    if unit == "pieces":
+        return int(quantity)
 
-    return round(kilograms * POINTS_PER_KG)
+    if unit == "kg":
+        return int(quantity * POINTS_PER_KG)
+
+    return 0
 
 
 @router.get("/my-rewards")

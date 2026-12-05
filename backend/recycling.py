@@ -88,7 +88,13 @@ def classify_image(image_bytes):
 
 
 def calculate_points(quantity, unit):
-    if (unit or "").strip().lower() == "kg":
+    quantity = float(quantity or 0)
+    unit = (unit or "").strip().lower()
+
+    if unit == "pieces":
+        return int(quantity)
+
+    if unit == "kg":
         return int(quantity * POINTS_PER_KG)
 
     return 0
@@ -131,7 +137,7 @@ async def submit_recycling(
     if quantity <= 0:
         raise HTTPException(400, "Quantity must be greater than zero.")
 
-    if quantity_unit not in ["Pieces", "kg", "Bags"]:
+    if quantity_unit not in ["Pieces", "kg"]:
         raise HTTPException(400, "Invalid quantity unit.")
 
     if not area.strip():

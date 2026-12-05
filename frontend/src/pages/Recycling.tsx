@@ -673,7 +673,6 @@ function Recycling() {
                   >
                     <option value="kg">Kilograms (kg)</option>
                     <option value="Pieces">Pieces</option>
-                    <option value="Bags">Bags</option>
                   </select>
                 </div>
               </div>
