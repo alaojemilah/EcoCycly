@@ -1,0 +1,33 @@
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Node.js
+node_modules/
+**/node_modules/
+frontend/dist/
+dist/
+
+# Python environments
+venv/
+.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+
+# Python temporary files
+.pytest_cache/
+.mypy_cache/
+
+# Local uploads and private data
+uploads/
+data/private/
+database_backup/
+*.bak
+*.dump
+
+# Operating system files
+.DS_Store
+Thumbs.db

@@ -1,16 +1,23 @@
 # Secrets and credentials
-.streamlit/secrets.toml
 .env
 .env.*
 !.env.example
+.streamlit/secrets.toml
 
-# Python environment
+# Node.js
+node_modules/
+**/node_modules/
+frontend/dist/
+dist/
+
+# Python environments
 venv/
 .venv/
 __pycache__/
+**/__pycache__/
 *.py[cod]
 
-# Temporary files
+# Python temporary files
 .pytest_cache/
 .mypy_cache/
 
